@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.Client = void 0;
 const node_events_1 = require("node:events");
 const node_tls_1 = require("node:tls");
+const MessageBuffer_1 = require("./MessageBuffer");
 class Client extends node_events_1.EventEmitter {
     host;
     port;
@@ -10,7 +11,6 @@ class Client extends node_events_1.EventEmitter {
     connectionTimeout;
     key;
     cert;
-    chunks;
     constructor(host, port, key, cert, connectionTimeout) {
         super();
         if (!host) {
@@ -30,7 +30,6 @@ class Client extends node_events_1.EventEmitter {
         this.key = key;
         this.cert = cert;
         this.connectionTimeout = connectionTimeout;
-        this.chunks = Buffer.from([]);
     }
     async connect() {
         return new Promise((resolve, reject) => {
@@ -64,16 +63,25 @@ class Client extends node_events_1.EventEmitter {
                 this.socket?.removeAllListeners();
                 this.removeAllListeners();
             });
+            // One per socket, so a reconnect never continues with old data.
+            const buffer = new MessageBuffer_1.MessageBuffer();
             this.socket.on('data', (data) => {
+                let messages;
                 try {
-                    this.chunks = Buffer.concat([this.chunks, Buffer.from(data)]);
-                    if (this.chunks.length > 0 && this.chunks.readInt8(0) === this.chunks.length - 1) {
-                        this.emit('raw', this.chunks);
-                        this.chunks = Buffer.from([]);
-                    }
+                    messages = buffer.push(data);
                 }
                 catch (error) {
-                    this.emit('error', 'Error on processing data', error);
+                    // The stream can't be read any further, only a new connection helps.
+                    this.socket?.destroy(error);
+                    return;
+                }
+                for (const message of messages) {
+                    try {
+                        this.emit('raw', message);
+                    }
+                    catch (error) {
+                        this.emit('error', 'Error on processing data', error);
+                    }
                 }
             });
         });

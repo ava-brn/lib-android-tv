@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { connect, TLSSocket } from "node:tls";
+import { MessageBuffer } from "./MessageBuffer";
 
 export class Client extends EventEmitter {
     protected host: string;
@@ -8,7 +9,6 @@ export class Client extends EventEmitter {
     protected connectionTimeout: number;
     private key: string;
     private cert: string;
-    private chunks: Buffer;
 
     constructor(host: string, port: number, key: string, cert: string, connectionTimeout: number) {
         super();
@@ -24,7 +24,6 @@ export class Client extends EventEmitter {
         this.cert = cert;
 
         this.connectionTimeout = connectionTimeout;
-        this.chunks = Buffer.from([]);
     }
 
     async connect(): Promise<boolean> {
@@ -67,15 +66,24 @@ export class Client extends EventEmitter {
                 this.removeAllListeners();
             });
 
+            // One per socket, so a reconnect never continues with old data.
+            const buffer = new MessageBuffer();
             this.socket.on('data', (data) => {
+                let messages: Buffer[];
                 try {
-                    this.chunks = Buffer.concat([this.chunks, Buffer.from(data)]);
-                    if (this.chunks.length > 0 && this.chunks.readInt8(0) === this.chunks.length - 1) {
-                        this.emit('raw', this.chunks);
-                        this.chunks = Buffer.from([]);
-                    }
+                    messages = buffer.push(data);
                 } catch (error) {
-                    this.emit('error', 'Error on processing data', error);
+                    // The stream can't be read any further, only a new connection helps.
+                    this.socket?.destroy(error as Error);
+                    return;
+                }
+
+                for (const message of messages) {
+                    try {
+                        this.emit('raw', message);
+                    } catch (error) {
+                        this.emit('error', 'Error on processing data', error);
+                    }
                 }
             });
 
